@@ -44,7 +44,7 @@ it('owns small metadata including every held IMU interval without substituting e
   expect(result.imuIntervals).toEqual(before.imuIntervals);expect(result.imu).toEqual(before.imu);
   expect(result.imuIntervals).not.toBe(frame.imuIntervals);
   frame.sequence=0;frame.time=0;frame.dt=1;frame.calibration.cx=0;frame.calibration.rgbFx=0;
-  frame.imu.accel[0]=999;frame.imu.gyro[1]=999;
+  frame.imu!.accel[0]=999;frame.imu!.gyro[1]=999;
   frame.imuIntervals![0].dt=1;frame.imuIntervals![0].imu.accel[1]=999;frame.imuIntervals!.pop();
   expect([result.sequence,result.time,result.dt]).toEqual([350,12.5,.02]);
   expect(result.calibration.rgbCalibration).toEqual([117,121,73.25,41.75]);
@@ -93,7 +93,7 @@ it('refuses malformed small metadata and mismatched image storage without changi
     f=>{f.calibration.depthNoiseDisparityPx=-1;},f=>{f.calibration.depthNoiseReferenceFx=0;},
     f=>{f.calibration.rgbFy=NaN;},f=>{f.calibration.fx=0;},f=>{f.calibration.baseline=-1;},
     f=>{f.calibration.opticalToBody=[1,0,0,0,1,0,0,0,-1];},
-    f=>{f.calibration.originFlu=[0,Infinity,0];},f=>{f.imu.gyro=[1,2];},
+    f=>{f.calibration.originFlu=[0,Infinity,0];},f=>{f.imu!.gyro=[1,2];},
     f=>{f.imuIntervals![1].time=12.6;},f=>{f.calibration.width=159;},f=>{f.sequence=.5;},
     f=>{f.depth=new Float64Array(90*160) as unknown as Float32Array;},
   ];
@@ -119,12 +119,12 @@ it('client sensor entry transfers raw buffers and takes ownership of pending-fra
   const active=client.stepSensorFrame(first,true),waiting=client.stepSensorFrame(second,false);
   expect(firstRgb.byteLength).toBe(0);expect(firstDepth.byteLength).toBe(0);
   expect(second.rgb.byteLength).toBe(0);expect(second.depth.byteLength).toBe(0);
-  second.calibration.fx=999;second.imu.accel[0]=999;
+  second.calibration.fx=999;second.imu!.accel[0]=999;
   expect(worker.messages[0].frame.calibration.depthCalibration).toEqual([82,79,73.25,41.75]);
   expect(worker.messages[0].frame.captureRequested).toBe(true);
   worker.reply(0);await active;
   expect(worker.messages[1].frame.calibration.depthCalibration).toEqual([82,79,73.25,41.75]);
-  expect(worker.messages[1].frame.imu.accel).toEqual([1,2,9.81]);expect(worker.messages[1].frame.captureRequested).toBe(false);
+  expect(worker.messages[1].frame.imu!.accel).toEqual([1,2,9.81]);expect(worker.messages[1].frame.captureRequested).toBe(false);
   worker.reply(1);await waiting;client.close();
 });
 

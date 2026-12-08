@@ -88,6 +88,7 @@ function attach(ws,role,receiveRgbd){
   ws.on('message',(data,isBinary)=>{
     if(role==='ingest'){
       if(ws!==ingest||runner?.readyState!==1)return;
+      if(lastConfig&&JSON.parse(lastConfig).source==='d435-camera')return;
       if(mixedMode()){
         if(isBinary)return;
         let message;try{message=JSON.parse(data.toString());}catch{return;}
@@ -105,6 +106,11 @@ function attach(ws,role,receiveRgbd){
       if(isBinary&&runner.bufferedAmount>MAX_RUNNER_BACKLOG)return;
       runner.send(data,{binary:isBinary});
     }else if(role==='d435'){
+      if(ws===d435&&lastConfig&&JSON.parse(lastConfig).source==='d435-camera'){
+        if(isBinary&&data.length>=8&&data.toString('ascii',0,4)==='IPH1'&&runner?.readyState===1&&runner.bufferedAmount<MAX_RUNNER_BACKLOG)
+          runner.send(data,{binary:true});
+        return;
+      }
       if(ws!==d435||!mixedMode()||imuClockSamples<12||!isBinary||data.length<8||data.toString('ascii',0,4)!=='IPH1')return;
       const end=8+data.readUInt32LE(4);
       if(end>data.length||end>65536)return;
@@ -125,7 +131,7 @@ function attach(ws,role,receiveRgbd){
         const text=data.toString();
         let message;try{message=JSON.parse(text);}catch{return;}
         if(message.type==='state'){lastState=text;for(const v of views)if(v.readyState===1)v.send(text);}
-        else if(message.type==='control'){sendJson(ingest,message);}      // e.g. {type:'control',action:'stop'}
+        else if(message.type==='control'){if(JSON.parse(lastConfig??'{}').source!=='d435-camera')sendJson(ingest,message);}      // e.g. {type:'control',action:'stop'}
         else if(message.type==='config'){if(!lastConfig||message.source!==JSON.parse(lastConfig).source)resetMixedClock();lastConfig=text;if(ingest&&ingest.readyState===1)ingest.send(text);}  // what the phone should send
         else if(message.type==='status'){for(const v of views)sendJson(v,message);sendJson(ingest,message);}
       }

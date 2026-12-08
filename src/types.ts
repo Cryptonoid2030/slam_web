@@ -8,7 +8,9 @@ export interface SensorObservation {
   rgb: Uint8Array; depth: Float32Array|Uint16Array;
   /** Present for native RGB8/Z16. Absent only for historical RGBA/F32 datasets. */
   imageLayout?:CameraImageLayout;
-  imu: { accel: number[]; gyro: number[] };
+  /** Absent in RGB-D-only capture; never synthesize inertial measurements. */
+  imu?: { accel: number[]; gyro: number[] };
+  capture?:Record<string,unknown>;
   /** Phone-selected landmarks for the landmark-input SLAM; rgb/depth then hold only their patches. */
   landmarks?:LandmarkInputs;
 }
@@ -31,5 +33,5 @@ export interface Estimate extends Pose {
     edges:{from:number;to:number;kind:'loop'|'odometry';id?:number;similarity?:number}[]};
 }
 export interface RunRecord { frame: SensorFrame; truth?: Truth; command: Command; estimate: Estimate }
-export type Environment = 'city' | 'warehouse' | 'courtyard' | 'tokyo' | 'asset-city' | 'big-city' | 'hallway' | 'hallway-marked' | 'office-loop';
+export type Environment = 'city' | 'warehouse' | 'courtyard' | 'tokyo' | 'asset-city' | 'big-city' | 'hallway' | 'hallway-marked' | 'office-loop' | 'scanned-room';
 export type SceneDetail='low'|'medium'|'high';

@@ -24,14 +24,14 @@ it('initializes from the time-zero camera and measured IMU without inventing an 
   expect(result.frameTime).toBe(0);expect(result.imageEpoch).toBe(0);expect(result.imu).toEqual(frame.imu);
   expect(result.imu).not.toBe(frame.imu);expect(result.rgb).toBe(frame.rgb);expect(result.depth).toBe(frame.depth);
   expect(Object.hasOwn(result,'intervals')).toBe(false);
-  frame.imu.accel[0]=999;expect(result.imu.accel[0]).toBe(9);
+  frame.imu!.accel[0]=999;expect(result.imu!.accel[0]).toBe(9);
   expect(()=>slamIntervalFrameFromSensor(frame)).toThrow('timestep');
 });
 
 it('refuses nonzero initialization clocks, elapsed intervals and missing initialization metadata',()=>{
   for(const change of [{time:.01},{time:NaN},{dt:.01},{imuIntervals:undefined},{imuIntervals:sensor().imuIntervals}])
     expect(()=>slamInitialFrameFromSensor({...initial(),...change} as InitialSensorFrame)).toThrow('time zero');
-  const frame=initial();frame.imu.accel=Array(3);
+  const frame=initial();frame.imu!.accel=Array(3);
   expect(()=>slamInitialFrameFromSensor(frame)).toThrow('IMU');
 });
 

@@ -139,7 +139,7 @@ export function parseProject(text: string): Project {
     if(p.mainSourcePath&&Object.hasOwn(p.modelicaSources,p.mainSourcePath))throw new Error('Main source must not be duplicated in the library');
   }
   if(p.runtime!=='modelica'||p.detectorLanguage!=='modelica'||p.graph?.nodes?.some((n:any)=>n.kind==='python'))throw new Error('This project uses a retired runtime. Convert its algorithm, detector and custom nodes to Modelica before opening it. Your saved source has not been changed.');
-  if(!['city','warehouse','courtyard','tokyo','asset-city','big-city','hallway','hallway-marked','office-loop'].includes(p.environment)||!Number.isInteger(p.seed)) throw new Error('Invalid project settings');
+  if(!['city','warehouse','courtyard','tokyo','asset-city','big-city','hallway','hallway-marked','office-loop','scanned-room'].includes(p.environment)||!Number.isInteger(p.seed)) throw new Error('Invalid project settings');
   if(p.flightTour!==undefined&&!isFlightTour(p.flightTour))throw new Error('Invalid flight tour route');
   if(p.sceneDetail!==undefined&&!['low','medium','high'].includes(p.sceneDetail))throw new Error('Invalid scene detail level');
   if(p.cameraResolution!==undefined&&!D435_PAIRED_RESOLUTIONS.some(mode=>mode.id===p.cameraResolution))throw new Error('Invalid D435 camera resolution');
@@ -232,7 +232,7 @@ export async function loadProject(mobile=false):Promise<Project> {
   const saved=await readSavedProject();
   return saved?parseProject(JSON.stringify(saved)):defaultProject(mobile);
 }
-export function download(name: string, text: string, type='application/json') {
-  const url=URL.createObjectURL(new Blob([text],{type}));
+export function download(name: string, text: string|Blob, type='application/json') {
+  const url=URL.createObjectURL(text instanceof Blob?text:new Blob([text],{type}));
   const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }

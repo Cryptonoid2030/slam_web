@@ -51,3 +51,15 @@ it('does not step when the feed is released by a reset',async()=>{
   await expect(waiting).resolves.toBeUndefined();
   expect(r.sequence).toBe(0);void recordFor;
 });
+
+it('does not add replay pacing to a live feed',async()=>{
+  vi.useFakeTimers();
+  try{
+    const step=vi.fn(),r=runtime({live:new LiveFeed(true),speed:1,dt:.2,step});
+    step.mockImplementationOnce(async()=>{}).mockImplementationOnce(async()=>{r.pause();});
+    r.play();for(let i=0;i<8;i++)await Promise.resolve();
+    expect(r.step).toHaveBeenCalledTimes(2);
+    expect(r.pacingSince).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
+  }finally{vi.useRealTimers();}
+});

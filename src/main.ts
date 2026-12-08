@@ -1,3 +1,5 @@
+import {recordingBlob} from './recording-export';
+import type {LiveCameraPreview} from './live-client';
 import './style.css';
 import './diagnostics.css';
 import {poseSnapshot} from './trajectory';
@@ -60,7 +62,7 @@ const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById
 el('environment').insertAdjacentHTML('afterend','<select id="scene-detail" aria-label="Graphics quality" aria-describedby="graphics-budget"><option value="low">Low · economical</option><option value="medium">Medium · balanced</option><option value="high">High · showcase</option></select>');
 document.querySelector('.toolbar')!.insertAdjacentHTML('afterend','<p id="graphics-budget" class="graphics-budget"></p>');
 el('scene-detail').insertAdjacentHTML('afterend','<select id="lighting-mode" aria-label="Lighting"><option value="day">Daylight</option><option value="night">Moonlight</option><option value="cycle">Day / night cycle</option></select>');
-el('environment').insertAdjacentHTML('beforeend','<option value="tokyo">Littlest Tokyo · animated</option><option value="asset-city">Asset city</option><option value="big-city">Big city · furnished interiors</option>');
+el('environment').insertAdjacentHTML('beforeend','<option value="tokyo">Littlest Tokyo · animated</option><option value="asset-city">Asset city</option><option value="big-city">Big city · furnished interiors</option><option value="scanned-room">Scanned Room</option>');
 el('scene-detail').title='Controls viewer resolution, textures, shadows, clouds and scene detail. Appearance also changes sensor imagery. Sensor rates follow quality defaults unless customized.';
 el('environment').insertAdjacentHTML('afterend','<select id="interior-view" aria-label="Inspect Big city" title="Move the viewer camera; simulation and sensor pose stay on the flight path" hidden><option value="overview">City overview</option><option value="store">Corner Market</option><option value="apartment">Daylight Loft</option><option value="conference">Civic Workspace</option></select>');
 el('scene-detail').insertAdjacentHTML('afterend','<label class="check"><input id="cutaway-3d" type="checkbox">Cutaway 3D</label>');
@@ -124,6 +126,7 @@ loopPanel.render(loopHistories[0]);
 runtime.onInitialFrame=(index,frame,estimate)=>{loopHistories[index].reset();loopHistories[index].observe(frame,estimate);};
 const depthPreview=new DepthPreview(el<HTMLCanvasElement>('depth'));
 const colorPreview=new ColorPreview();
+let liveCameraPreviewActive=false;let pendingLiveCameraPreview:LiveCameraPreview|undefined;
 let pendingSensorPreview:{frame:SensorFrame;estimate:Estimate}|undefined;
 let finishInitialization!:()=>void;
 const initializationReady=new Promise<void>(resolve=>{finishInitialization=resolve;});
@@ -728,10 +731,14 @@ el<HTMLInputElement>('open').onchange=async e=>{
   }catch(error){await recoverDefaultModels(text,error);}
 };
 el('record').onclick=()=>{const vehicle=runtime.activeVehicle;vehicle.recording=!vehicle.recording;el('record').textContent=vehicle.recording?'■ Stop recording':'● Record dataset';el<HTMLButtonElement>('export-recording').disabled=vehicle.records.length===0;};
-el('export-recording').onclick=()=>{
-  const vehicle=runtime.activeVehicle;
-  const records=vehicle.records.map(r=>({...r,estimate:{...r.estimate,points:[]},frame:{...r.frame,rgb:Array.from(r.frame.rgb),depth:Array.from(r.frame.depth)}}));
-  download(`${project.name}-drone-${runtime.activeVehicleIndex+1}-dataset.json`,JSON.stringify({format:'slam-lab-dataset',version:2,project,evaluationOrigin:vehicle.evaluationOrigin,records}));
+el('export-recording').onclick=async()=>{
+  const vehicle=runtime.activeVehicle,button=el<HTMLButtonElement>('export-recording');
+  button.disabled=true;button.textContent='Preparing dataset…';
+  try{
+    const blob=await recordingBlob({format:'slam-lab-dataset',version:2,project,evaluationOrigin:vehicle.evaluationOrigin},vehicle.records.slice());
+    download(`${project.name}-drone-${runtime.activeVehicleIndex+1}-dataset.json`,blob);
+  }catch(error){status('Dataset export failed: '+String(error),true);}
+  finally{button.textContent='Export dataset';button.disabled=vehicle.records.length===0;}
 };
 el<HTMLInputElement>('replay').onchange=async e=>{
   const file=(e.target as HTMLInputElement).files?.[0];if(!file)return;
@@ -820,20 +827,20 @@ document.addEventListener('visibilitychange',()=>{
   else if(hiddenSince!==undefined){runtime.excludeHiddenWall(performance.now()-hiddenSince);hiddenSince=undefined;}
 });
 document.addEventListener('focusin',e=>{if(isTextEntry(e.target))clearKeys();});
-function drawSensors(frame:SensorFrame,estimate:Estimate) {
+function drawSensors(frame:LiveCameraPreview,estimate?:Estimate) {
   const rgb=el<HTMLCanvasElement>('rgb'),ctx=rgb.getContext('2d')!;
   const k=frame.calibration;
   colorPreview.draw(ctx,frame.rgb,k.width,k.height,frame.imageLayout?.color);
   ctx.strokeStyle='#50ffc4';ctx.lineWidth=.75;
-  for(const [u,v] of estimate.features??[])ctx.strokeRect(u-1.8,v-1.8,3.6,3.6);
-  if(el<HTMLInputElement>('show-matches').checked) {
+  for(const [u,v] of estimate?.features??[])ctx.strokeRect(u-1.8,v-1.8,3.6,3.6);
+  if(estimate&&el<HTMLInputElement>('show-matches').checked) {
     ctx.strokeStyle=estimate.tracking?.accepted?'#ffbd73':'#bd9afa';ctx.lineWidth=.6;
     for(const match of estimate.tracking?.matches??[]) {
       ctx.beginPath();ctx.moveTo(match.previous[0],match.previous[1]);ctx.lineTo(match.current[0],match.current[1]);ctx.stroke();
     }
   }
   depthPreview.draw(frame.depth,k.width,k.height,k.far,frame.imageLayout?.depth);
-  document.querySelector('#rgb + .sensor-foot')!.textContent=`${k.width} × ${k.height} · fx ${k.rgbFx.toFixed(1)} · ${frame.imageLayout?'RGB8':'RGBA8 dataset'}`;
+  document.querySelector('#rgb + .sensor-foot')!.textContent=`${k.width} × ${k.height} · fx ${k.rgbFx.toFixed(1)} · ${frame.imageLayout?'RGB8':'RGBA8 dataset'}${estimate?' · processed SLAM frame':' · live preview (no delayed overlays)'}`;
   document.querySelector('#depth + .sensor-foot')!.textContent=`${k.width} × ${k.height} · ${frame.imageLayout?`Z16 · ${frame.imageLayout.depth.unitsMeters*1000} mm/unit · `:''}${k.near.toFixed(2)}–${k.far.toFixed(1)} m · black = no depth return`;
 }
 function drawTrajectory() {
@@ -936,13 +943,26 @@ function render(now=0){
     if(viewerPresented){
       if(viewer){viewer.flushPoses();viewer.flushClouds();viewer.camera();viewer.running(runtime.running);}else world.render(runtime.running);
     }
-    if(pendingSensorPreview){const {frame,estimate}=pendingSensorPreview;pendingSensorPreview=undefined;drawSensors(frame,estimate);drawTrajectory();}
+    if(pendingSensorPreview){const {frame,estimate}=pendingSensorPreview;pendingSensorPreview=undefined;if(!liveCameraPreviewActive)drawSensors(frame,estimate);drawTrajectory();}
+    if(liveCameraPreviewActive&&pendingLiveCameraPreview){drawSensors(pendingLiveCameraPreview);pendingLiveCameraPreview=undefined;}
     performanceMonitor.rendered(performance.now()-started);
   }
   requestAnimationFrame(render);
 }requestAnimationFrame(render);
 // Exposed state supports browser integration checks without privileged access.
 installLiveCapture({runtime,status,
+  livePreview(frame){liveCameraPreviewActive=!!frame;pendingLiveCameraPreview=frame;},
+  async flyScannedRoom(){
+    selectMapFlightTour(project,'scanned-room');
+    setManualFlight(true);
+    el<HTMLSelectElement>('environment').value='scanned-room';
+    project.slamBackend='native';
+    el<HTMLSelectElement>('slam-backend').value='native';
+    changed();
+    await compile();
+    if(!ready)throw new Error('The room is saved. Check the simulator status, then press Reset.');
+    status('Scanned Room ready · press Run to fly with simulated sensors');
+  },
   d435Started(){
     runtime.pause();
     pendingPresentation=undefined;
@@ -952,7 +972,8 @@ installLiveCapture({runtime,status,
     el('run').textContent='▶ Run';
     drawTrajectory();
   },
-  d435Frame(points,position,time){
+  d435Frame(points,position,time,keyframes){
+    if(keyframes)estimatePath=keyframes.map(([x,y,z])=>({x,y,z,quaternion:[1,0,0,0]}));
     const [x,y,z]=position??[0,0,0];
     const pose={x,y,z,quaternion:[1,0,0,0]};
     const last=estimatePath.at(-1);

@@ -17,6 +17,7 @@ export class ModelicaSlamClient {
   private pending?:Pending;
   private nextId=0;
   private closed=false;
+  private variant:NativeVariant='image';
   lastTimings:Record<string,number>={};
   constructor(readonly onProgress:(text:string)=>void=()=>{}){
     this.worker.onmessage=({data})=>{
@@ -42,12 +43,15 @@ export class ModelicaSlamClient {
     });
   }
   initialize(base:string,frame:InitialSensorFrame,settings?:LoopClosureSettings,parameters?:ParameterValues,variant:NativeVariant='image'){
+    this.variant=variant;
     // Copy the images: the sensor buffers stay with the viewer and recorder.
     const initial=owned(slamInitialFrameFromSensor(frame));
+    if(this.variant==='visual')delete initial.imu;
     return this.call<SlamReady>({type:'init',base,variant,frame:initial,settings,parameters},transferable(initial),600_000);
   }
   reset(frame:InitialSensorFrame,settings?:LoopClosureSettings,parameters?:ParameterValues){
     const initial=owned(slamInitialFrameFromSensor(frame));
+    if(this.variant==='visual')delete initial.imu;
     return this.call<Estimate>({type:'reset',frame:initial,settings,parameters},transferable(initial),600_000);
   }
   configure(settings:LoopClosureSettings){return this.call({type:'configure',settings},[],30_000);}

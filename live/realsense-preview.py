@@ -1,5 +1,6 @@
 """Stream a D435 depth preview to the SLAM Lab relay on Windows."""
 import argparse
+import os
 from contextlib import closing
 from io import BytesIO
 import json
@@ -45,7 +46,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--relay", help="Override the relay WebSocket URL")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--slam", action="store_true", help="Send RGB-D to SLAM Lab with iPhone IMU")
+    mode.add_argument("--slam", action="store_true", help="Transport RGB-D to browser SLAM (iPhone IMU is optional)")
     mode.add_argument("--track", action="store_true", help="Estimate trajectory from D435 color and depth")
     parser.add_argument("--fps", type=int, choices=range(1, 31), metavar="1-30", help="Target output FPS (tracking default: 15)")
     parser.add_argument("--time-shift-ms", type=float, default=0, help="Shift D435 frame timestamps for measured IMU synchronization")
@@ -63,7 +64,14 @@ def main():
     if args.slam or args.track:
         from PIL import Image
     if args.track:
+        os.environ.setdefault("OMP_NUM_THREADS", "4")
         import open3d as o3d
+        from rgbd_loop import LoopTracker, position
+
+        loop_tracker = LoopTracker(o3d)
+        odometry = o3d.pipelines.odometry
+        tracking_options = odometry.OdometryOption()
+        tracking_options.iteration_number_per_pyramid_level = o3d.utility.IntVector([8, 5, 3])
     if args.slam or args.track:
         config.enable_stream(rs.stream.color, 640, 480, rs.format.rgb8, 30)
         align = rs.align(rs.stream.color)
@@ -106,15 +114,19 @@ def main():
                     packet = camera_packet(color, depth, capture_time + args.time_shift_ms / 1000, np, Image)
                 elif args.track and not tracking_lost:
                     intr = color.profile.as_video_stream_profile().get_intrinsics()
+                    color_pixels = np.asanyarray(color.get_data())
+                    depth_pixels = np.asanyarray(depth.get_data())
+                    height, width = depth_pixels[::2, ::2].shape
                     calibration = o3d.camera.PinholeCameraIntrinsic(
-                        intr.width, intr.height, intr.fx, intr.fy, intr.ppx, intr.ppy)
+                        width, height, intr.fx / 2, intr.fy / 2, intr.ppx / 2, intr.ppy / 2)
+                    full_intrinsics = np.array([[intr.fx, 0, intr.ppx], [0, intr.fy, intr.ppy], [0, 0, 1]])
                     rgbd = o3d.geometry.RGBDImage.create_from_color_and_depth(
-                        o3d.geometry.Image(np.asanyarray(color.get_data()).copy()),
-                        o3d.geometry.Image(np.asanyarray(depth.get_data()).copy()),
+                        o3d.geometry.Image(np.ascontiguousarray(color_pixels[::2, ::2])),
+                        o3d.geometry.Image(np.ascontiguousarray(depth_pixels[::2, ::2])),
                         depth_scale=1.0 / depth.get_units(), depth_trunc=4.0)
                     if previous is not None:
                         success, current_from_previous, _ = o3d.pipelines.odometry.compute_rgbd_odometry(
-                            previous, rgbd, calibration)
+                            previous, rgbd, calibration, option=tracking_options)
                         if not success or not np.isfinite(current_from_previous).all():
                             message = "D435 tracking lost. Stop live capture and restart the sender."
                             connection.send(json.dumps({"type": "status", "source": "d435-odometry", "trackingLost": True, "message": message}))
@@ -122,6 +134,10 @@ def main():
                             tracking_lost = True
                             continue
                         world_from_camera = world_from_camera @ np.linalg.inv(current_from_previous)
+                    world_from_camera, closure = loop_tracker.update(
+                        color_pixels, depth_pixels, depth.get_units(), full_intrinsics, world_from_camera)
+                    if closure is not None:
+                        print(f"Loop closure {loop_tracker.loops} committed to keyframe {closure}", flush=True)
                     previous = rgbd
                     if first_timestamp is None:
                         first_timestamp = timestamp
@@ -131,8 +147,13 @@ def main():
                     connection.send(json.dumps({
                         "type": "state", "source": "d435-odometry", "time": elapsed,
                         "pose": {"x": float(z), "y": float(-x), "z": float(-y), "q": [1, 0, 0, 0]},
-                        "keyframes": [], "edges": [], "captured": elapsed, "frames": frame_count,
-                        "queued": 0, "loops": 0, "confidence": 0,
+                        "keyframes": [position(node.pose) for node in loop_tracker.graph.nodes],
+                        "edges": [[edge.source_node_id, edge.target_node_id, int(edge.uncertain)]
+                                  for edge in loop_tracker.graph.edges],
+                        "captured": elapsed, "frames": frame_count,
+                        "queued": 0, "loops": loop_tracker.loops,
+                        "loopCandidatesChecked": loop_tracker.candidates_checked,
+                        "loopRejections": loop_tracker.rejections, "confidence": 0,
                     }))
                     points = cloud.calculate(depth)
                     vertices = np.asanyarray(points.get_vertices()).view(np.float32).reshape(-1, 3)

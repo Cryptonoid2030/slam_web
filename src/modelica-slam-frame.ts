@@ -10,8 +10,8 @@ interface SlamCameraFrame {
   opticalToBody:number[];cameraOriginBody:number[];
   disparityNoise:number;noiseReferenceFx:number;baseline:number;
 }
-export interface SlamIntervalFrame extends SlamCameraFrame {intervals:NonNullable<SensorFrame['imuIntervals']>}
-export interface SlamInitialFrame extends SlamCameraFrame {imu:SensorFrame['imu']}
+export interface SlamIntervalFrame extends SlamCameraFrame {cameraOnly?:boolean;cameraIntervals?:{time:number;dt:number}[];intervals:NonNullable<SensorFrame['imuIntervals']>}
+export interface SlamInitialFrame extends SlamCameraFrame {imu?:SensorFrame['imu']}
 
 /** Transport for RGBDFastSLAMIntervals, independent of the pending Rumoca ABI.
  * Borrow images unchanged; own only small metadata. The compiler must bind the
@@ -19,6 +19,13 @@ export interface SlamInitialFrame extends SlamCameraFrame {imu:SensorFrame['imu'
 export function slamIntervalFrameFromSensor(frame:SensorFrame):SlamIntervalFrame {
   requireRawImages(frame);
   validateSensorFrame(frame);
+  if(frame.capture?.cameraOnly===true){
+    // Time-only ticks carry elapsed acquisition time across discarded images.
+    // Only the final tick requests image processing; no IMU is manufactured.
+    const count=Math.max(1,Math.ceil(frame.dt/.5)),dt=frame.dt/count,start=frame.time-frame.dt;
+    const cameraIntervals=Array.from({length:count},(_,i)=>({time:i===count-1?frame.time:start+(i+1)*dt,dt}));
+    return {...cameraFrame(frame),intervals:[],cameraOnly:true,cameraIntervals};
+  }
   const intervals=imuIntervals(frame).map(({time,dt,imu})=>({time,dt,
     imu:{accel:imu.accel.slice(),gyro:imu.gyro.slice()}}));
   return {...cameraFrame(frame),intervals};
@@ -30,6 +37,8 @@ export function slamInitialFrameFromSensor(frame:InitialSensorFrame):SlamInitial
     throw new Error('Modelica SLAM initialization requires time zero and no elapsed IMU intervals');
   requireRawImages(frame);
   validateSensorObservation(frame);
+  if(frame.capture?.cameraOnly===true)return cameraFrame(frame);
+  if(!frame.imu)throw new Error('Inertial initialization requires sensor measurements');
   return {...cameraFrame(frame),imu:{accel:frame.imu.accel.slice(),gyro:frame.imu.gyro.slice()}};
 }
 
@@ -45,7 +54,7 @@ function cameraFrame(frame:SensorObservation&{depth:Uint16Array;imageLayout:Came
   const {color,depth}=frame.imageLayout;
   const dimensions=(image:CameraImageLayout['color']|CameraImageLayout['depth'])=>({
     width:image.width,height:image.height,strideBytes:image.strideBytes,bytes:image.bytes});
-  return {imageEpoch:frame.sequence,frameTime:frame.time,rgb:frame.rgb,depth:frame.depth,landmarks:frame.landmarks,
+  return {imageEpoch:frame.sequence,frameTime:frame.time,rgb:frame.rgb,depth:frame.depth,...(frame.landmarks?{landmarks:frame.landmarks}:{}),
     imageLayout:{color:{...dimensions(color),format:'RGB8'},
       depth:{...dimensions(depth),format:'Z16',unitsMeters:depth.unitsMeters,isBigEndian:false},
       rowOrder:'top-down',aligned:false,clockDomain:'simulation'},

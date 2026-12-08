@@ -57,12 +57,12 @@ export const DEFAULT_LIVE_CONFIG:LiveConfig=Object.freeze({
   intervalSeconds:.2,frameIntervalSeconds:.7,zeroVelocity:true,baselineMeters:.05,depthNoiseDisparityPx:.1,
 });
 
-export const MIN_FRAME_INTERVAL_SECONDS=.2,MAX_FRAME_INTERVAL_SECONDS=.9;
+export const MIN_FRAME_INTERVAL_SECONDS=.2,MIN_CAMERA_FRAME_INTERVAL_SECONDS=.1,MAX_FRAME_INTERVAL_SECONDS=.9;
 /** Frame-selection window for a target interval: the default .7 s gives the original .6-.95 s window.
  * Faster capture means more estimator work per second of motion, so the SLAM falls further behind. */
-export function frameSpacing(interval:number):{minGap:number;maxGap:number} {
+export function frameSpacing(interval:number,cameraOnly=false):{minGap:number;maxGap:number} {
   if(!Number.isFinite(interval))throw new Error('Frame interval must be a number');
-  const target=Math.min(MAX_FRAME_INTERVAL_SECONDS,Math.max(MIN_FRAME_INTERVAL_SECONDS,interval));
+  const target=Math.min(MAX_FRAME_INTERVAL_SECONDS,Math.max(cameraOnly?MIN_CAMERA_FRAME_INTERVAL_SECONDS:MIN_FRAME_INTERVAL_SECONDS,interval));
   return {minGap:target*.85,maxGap:Math.min(.95,target*1.35)};
 }
 
@@ -167,13 +167,18 @@ export class ImuBuffer {
  * the latest arrival inside the window is committed once the next one passes it. */
 export class FrameSelector<T extends {t:number}> {
   private lastKept?:number;private candidate?:T;
-  constructor(private readonly minGap=.6,private readonly maxGap=.95){
+  constructor(private readonly minGap=.6,private readonly maxGap=.95,private readonly immediate=false,private readonly maximumGap=MAX_FRAME_GAP_SECONDS){
     if(!(minGap>0)||!(maxGap>minGap)||maxGap>=MAX_FRAME_GAP_SECONDS)throw new Error('Invalid frame spacing');
   }
   offer(item:T):T|undefined {
     if(this.lastKept===undefined){this.lastKept=item.t;return item;}
     if(item.t<=this.lastKept)return undefined;
     let gap=item.t-this.lastKept,committed:T|undefined;
+    if(this.immediate){
+      if(gap>=this.maximumGap-.01)throw new LiveGapError('Camera gap exceeds the visual SLAM clock limit. Restart capture.');
+      if(gap<this.minGap)return undefined;
+      this.lastKept=item.t;return item;
+    }
     if(gap>this.maxGap){
       if(!this.candidate){
         // No earlier arrival to fall back on: the item itself is usable only while it stays under the hard limit.
@@ -234,7 +239,7 @@ export class LiveFrameBuilder {
   private epoch?:number;private previous=0;private sequence=0;
   /** Most landmarks kept per frame. Landmarks arrive strongest first, so this keeps the top N by score. */
   landmarkLimit=LANDMARK_CAPACITY;
-  constructor(readonly imu:ImuBuffer,readonly config:LiveConfig=DEFAULT_LIVE_CONFIG){}
+  constructor(readonly imu:ImuBuffer,readonly config:LiveConfig=DEFAULT_LIVE_CONFIG,readonly cameraOnly=false){}
   get started(){return this.epoch!==undefined;}
   /** `rgb` is RGB8 already cropped/scaled to the target resolution (see liveCalibration). */
   build(camera:PhoneCamera,rgb:Uint8Array):InitialSensorFrame|SensorFrame {
@@ -258,15 +263,18 @@ export class LiveFrameBuilder {
     const imageLayout={color:{width,height,strideBytes:width*3,bytes:width*3*height,format:'RGB8' as const},
       depth:{width,height,strideBytes:width*2,bytes:width*2*height,format:'Z16' as const,unitsMeters:this.config.depthUnitsMeters,isBigEndian:false as const},
       rowOrder:'top-down' as const,aligned:false as const,clockDomain:'simulation' as const};
-    const base={rgb,depth,imageLayout,calibration,sequence:this.sequence,...(landmarks?{landmarks}:{})};
+    const base={rgb,depth,imageLayout,calibration,sequence:this.sequence,...(this.cameraOnly?{capture:{cameraOnly:true}}:{}),...(landmarks?{landmarks}:{})};
     if(this.epoch===undefined){
-      const held=this.imu.heldAt(t),frame:InitialSensorFrame={...base,time:0,dt:0,imu:{accel:[...held.accel],gyro:[...held.gyro]},imuIntervals:[]};
+      const held=this.cameraOnly?undefined:this.imu.heldAt(t),frame:InitialSensorFrame={...base,time:0,dt:0,
+        ...(held?{imu:{accel:[...held.accel],gyro:[...held.gyro]}}:{}),imuIntervals:[]};
       validateSensorObservation(frame);
       this.epoch=t;this.previous=t;this.sequence++;return frame;
     }
     if(t<=this.previous)throw new LiveGapError('Camera timestamps are not increasing');
-    const intervals=this.imu.intervals(this.previous,t,this.epoch,this.config.intervalSeconds,this.config.zeroVelocity);
-    const last=intervals.at(-1)!,frame:SensorFrame={...base,time:t-this.epoch,dt:t-this.previous,imu:{accel:[...last.imu.accel],gyro:[...last.imu.gyro]},imuIntervals:intervals};
+    const dt=t-this.previous;
+    const intervals=this.cameraOnly?[]:this.imu.intervals(this.previous,t,this.epoch,this.config.intervalSeconds,this.config.zeroVelocity);
+    const last=intervals.at(-1),frame:SensorFrame={...base,time:t-this.epoch,dt,
+      ...(last?{imu:{accel:[...last.imu.accel],gyro:[...last.imu.gyro]}}:{}),imuIntervals:intervals};
     validateSensorFrame(frame);
     this.previous=t;this.sequence++;this.imu.prune(this.previous);return frame;
   }
@@ -276,28 +284,39 @@ export function recordFor(frame:SensorFrame):RunRecord {
   return {frame,command:{forward:0,left:0,up:0,yaw:0},estimate:EMPTY_ESTIMATE()};
 }
 
-/** Pull-based queue between the network and the estimator. A frame is never
- * dropped (that would skip IMU time); instead the queue reports its byte size so
- * the controller can stop the capture when memory is the limit. */
+/** Measured-IMU feeds retain every interval. Camera-only live feeds keep one
+ * newest pending image and preserve its elapsed time when older images are superseded. */
 export class LiveFeed {
+  private deliveredTime=0;
+  dropped=0;
+  constructor(readonly latestCameraOnly=false){}
   private items:RunRecord[]=[];private waiting?:(record:RunRecord|undefined)=>void;private bytes=0;
   initial?:InitialSensorFrame;onChange:()=>void=()=>{};
   get length(){return this.items.length;}
   get queuedBytes(){return this.bytes;}
   push(record:RunRecord){
-    if(this.waiting){const resolve=this.waiting;this.waiting=undefined;resolve(record);}
+    if(this.latestCameraOnly&&record.frame.capture?.cameraOnly!==true)throw Error('Latest-frame queue requires camera-only observations');
+    if(this.latestCameraOnly&&this.items.length){this.dropped+=this.items.length;this.items=[];this.bytes=0;}
+    if(this.waiting){const delivered=this.deliver(record),resolve=this.waiting;this.waiting=undefined;resolve(delivered);}
     else{this.items.push(record);this.bytes+=frameBytes(record.frame);}
     this.onChange();
   }
   next():Promise<RunRecord|undefined> {
     const item=this.items.shift();
-    if(item){this.bytes-=frameBytes(item.frame);this.onChange();return Promise.resolve(item);}
+    if(item){this.bytes-=frameBytes(item.frame);this.onChange();return Promise.resolve(this.deliver(item));}
     // A second concurrent consumer supersedes the first, which is released with no frame.
     this.waiting?.(undefined);
     return new Promise(resolve=>{this.waiting=resolve;});
   }
+  private deliver(record:RunRecord){
+    if(!this.latestCameraOnly)return record;
+    const dt=record.frame.time-this.deliveredTime;
+    if(!(dt>0&&dt<=10))throw new LiveGapError('Live camera gap exceeds 10 seconds; restart capture.');
+    this.deliveredTime=record.frame.time;
+    return {...record,frame:{...record.frame,dt}};
+  }
   /** Releases a pending next() with no frame (pause, reset, disconnect). */
   wake(){const resolve=this.waiting;this.waiting=undefined;resolve?.(undefined);}
-  clear(){this.items=[];this.bytes=0;this.wake();this.onChange();}
+  clear(){this.items=[];this.bytes=0;this.deliveredTime=0;this.dropped=0;this.wake();this.onChange();}
 }
 function frameBytes(frame:SensorFrame){return frame.rgb.byteLength+frame.depth.byteLength;}

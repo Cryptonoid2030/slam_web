@@ -49,7 +49,7 @@ export class Runtime {
   private startWall=0;
   private startTime=0;
   private sensorClock=new SensorClock(sensorRates({}));
-  private heldImu:SensorFrame['imu']={accel:[0,0,9.80665],gyro:[0,0,0]};
+  private heldImu:NonNullable<SensorFrame['imu']>={accel:[0,0,9.80665],gyro:[0,0,0]};
   private cameraLidar=false;
   private imuIntervals:NonNullable<SensorFrame['imuIntervals']>=[];
   private replay?:RunRecord[];
@@ -207,7 +207,7 @@ export class Runtime {
         this.secondary=other;this.publishVehiclePoses();
       }catch(error){if(candidate)candidate.dispose();else otherWorld.dispose();await this.world.setVehicleCount(1);this.project=undefined;throw error;}
     }
-    this.onStatus(this.slam?`Ready · camera + native Modelica SLAM (${this.slamProgram?.models.step.model}) · inertial baseline retained`:'Ready · camera + Modelica inertial baseline · native feature detection and SLAM pending');
+    this.onStatus(this.slam?`Ready · camera + native Modelica SLAM (${this.slamProgram?.models.step.model}) · ${this.slamProgram?.models.step.model==='D435VisualStep'?'RGB-D only · no IMU':'inertial baseline retained'}`:'Ready · camera + Modelica inertial baseline · native feature detection and SLAM pending');
   }
   async prepare(project:Project,reusePrepared=false){
     if(reusePrepared&&this.canReset(project))await this.reset(project);
@@ -291,7 +291,7 @@ export class Runtime {
     const draws:{accel:number[][];gyro:number[][];gps?:number[][]}={accel:imu?pairs(this.random):neutral,gyro:imu?pairs(this.random):neutral};
     const roof=this.world.navigationRoofs,enabled=this.world.navigationEnabled;
     if(gps&&await this.modelicaMath!.call<boolean>('availability',{truth,roof,enabled}))draws.gps=pairs(this.gpsRandom);
-    return this.modelicaMath!.call<{imu:SensorFrame['imu'];gps:GpsSample|null}>('sensors',{truth,roof,enabled,draws,sampleGps:gps});
+    return this.modelicaMath!.call<{imu:NonNullable<SensorFrame['imu']>;gps:GpsSample|null}>('sensors',{truth,roof,enabled,draws,sampleGps:gps});
   }
   private deliveredLidar(scan:{samples:Float32Array}){this.onLidar();this.flow.record('lab/sensors/lidar/0',scan.samples.byteLength);}
   private deliver(type:PortType,port:string,value:any) {
@@ -378,6 +378,7 @@ export class Runtime {
                 let intervalStart=this.time;const commandTime=this.time;
                 for(const event of this.sensorClock.nextFrame(this.project.lidarEnabled??false)){
                   truth=await this.physics.call<Truth>('step',{time:event.time,command,autopilot:this.autopilot,indoorTour:this.tourMode==='indoor',tourMode:this.tourMode,commandTime});
+                  if(this.world.touchesScannedRoom(truth))throw new Error('Drone contacted the scanned room. Press Reset to return to the spawn point.');
                   this.world.update(truth);
                   if(barrier)await barrier.arrive();
                   // Zero-order hold: an endpoint IMU measurement applies to
@@ -461,7 +462,7 @@ export class Runtime {
             this.lastWorkerTimings[node.id]={...worker.lastTimings};outputs={estimate};break;
           }
           case 'modelica': throw new Error('Custom Modelica graph-node execution is pending');
-          case 'map': estimate=inputs.estimate;this.world.setMap(estimate.points,this.externalStep?undefined:this.origin);this.world.setEstimate(estimate);if(this.externalStep)this.world.update({...estimate,time:frame.time,velocity:[0,0,0],accel:frame.imu.accel,gyro:frame.imu.gyro});outputs={estimate};break;
+          case 'map': estimate=inputs.estimate;this.world.setMap(estimate.points,this.externalStep?undefined:this.origin);this.world.setEstimate(estimate);if(this.externalStep)this.world.update({...estimate,time:frame.time,velocity:[0,0,0],accel:frame.imu?.accel??[],gyro:frame.imu?.gyro??[]});outputs={estimate};break;
           case 'evaluation': {
             const e=inputs.estimate as Estimate,t=inputs.truth as Truth;
             if(!t){outputs={metrics:{ate:null,currentError:null,orientationError:null}};break;}
@@ -523,7 +524,7 @@ export class Runtime {
           this.pause();this.onError(error instanceof Error?error:new Error(String(error)));return;
         }
         if(!active())return;
-        const delay=this.speed===Infinity?0:Math.max(0,this.dt*1000/this.speed-(performance.now()-before));
+        const delay=this.live||this.speed===Infinity?0:Math.max(0,this.dt*1000/this.speed-(performance.now()-before));
         // Worker replies already yield to the event loop. Batch completed
         // frames for at most 8 ms instead of adding a clamped timer per frame.
         // Every acquisition/estimator event is still awaited by step().

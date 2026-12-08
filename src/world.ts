@@ -1,3 +1,4 @@
+import {loadRoomScan,ROOM_CELL_METERS} from './room-scan';
 import * as THREE from 'three';
 import {INTERIOR_CAMERAS,SCENE_CAMERAS} from './scene-landmarks';
 import {ViewerCamera,type CameraView} from './viewer-camera';
@@ -80,6 +81,8 @@ export class World {
   private commitWall=0;
   private frameWall=100;
   private currentEnvironment:Environment='city';
+  private sceneBuild=0;
+  private roomCollision?:{height:number;occupied:Set<string>};
   private currentDetail:SceneDetail='high';
   get navigationRoofs():readonly RoofVolume[]{return this.currentEnvironment==='office-loop'?[OFFICE_LOOP_ROOF]:['hallway','hallway-marked'].includes(this.currentEnvironment)?[HALLWAY_ROOF]:this.currentEnvironment==='big-city'?(this.bigCity?.interiors.map(interior=>interior.roofVolume)??[]):[this.navigation.roofVolume];}
   get navigationEnabled(){return this.environmentVisible&&['city','asset-city','big-city','hallway','hallway-marked','office-loop'].includes(this.currentEnvironment);}
@@ -219,6 +222,8 @@ export class World {
   }
   build(kind:Environment,detail:SceneDetail='high',preservePresentation=false) {
     const camera=preservePresentation?{position:this.view.position.clone(),quaternion:this.view.quaternion.clone(),target:this.controls.target.clone()}:undefined;
+    const build=++this.sceneBuild;
+    this.roomCollision=undefined;
     this.currentEnvironment=kind;this.currentDetail=detail;this.ready=Promise.resolve();
     if(this.sensorProfile==='software')detail='low';
     const quality=graphicsQuality(detail,this.deviceRatio,this.renderer.capabilities.getMaxAnisotropy(),this.sensorProfile==='software');
@@ -240,7 +245,29 @@ export class World {
       const floor=this.box(0,0,-.1,80,.2,70,this.materials.surface('paving',0xb4baaf));floor.name='ground';
     }
     const random=seededRandom(42);
-    if(kind==='tokyo') {
+    if(kind==='scanned-room'){
+      this.ready=loadRoomScan().then(scan=>{
+        if(!scan)throw new Error('Scan and save a room from Live sensors before selecting this environment.');
+        if(this.sceneBuild!==build)return;
+        this.roomCollision={height:scan.cameraHeight,occupied:new Set(scan.cells.filter(([, ,z])=>z*ROOM_CELL_METERS+scan.cameraHeight>0.13).map(cell=>cell.join(',')))};
+        const cellSize=ROOM_CELL_METERS;
+        const surface=new THREE.InstancedMesh(
+          new THREE.BoxGeometry(cellSize,cellSize,cellSize),
+          this.materials.solid(0xffffff,.9),scan.cells.length);
+        const matrix=new THREE.Matrix4(),color=new THREE.Color();
+        for(const [i,[x,y,z]] of scan.cells.entries()){
+          matrix.makeTranslation(x*cellSize,z*cellSize+scan.cameraHeight,-y*cellSize);
+          surface.setMatrixAt(i,matrix);
+          color.setHSL(.56,.10,.48+((Math.abs(x*19+y*37+z*13)%13)/100));
+          surface.setColorAt(i,color);
+        }
+        surface.computeBoundingSphere();
+        surface.name='D435 room surfaces';
+        this.environment.add(surface);
+        this.sensorGeometryBatches.clear();
+        this.lighting.invalidateShadows();
+      });
+    } else if(kind==='tokyo') {
       if(!this.tokyo){this.tokyo=new TokyoWorld(this.assetBase);this.scene.add(this.tokyo.group);}
       this.tokyo.group.visible=true;this.ready=this.tokyo.ready;
     } else if(kind==='asset-city') {
@@ -290,6 +317,20 @@ export class World {
       this.lighting.invalidateShadows();
     });
     this.setEnvironmentVisible(this.environmentVisible);
+  }
+  touchesScannedRoom(pose:Pose):boolean{
+    if(!this.roomCollision)return false;
+    const {height,occupied}=this.roomCollision;
+    const radius=.16,cell=ROOM_CELL_METERS;
+    const center=[pose.x,pose.y,pose.z-height].map(v=>v/cell);
+    const margin=radius/cell+.5;
+    for(let x=Math.ceil(center[0]-margin);x<=center[0]+margin;x++)
+      for(let y=Math.ceil(center[1]-margin);y<=center[1]+margin;y++)
+        for(let z=Math.ceil(center[2]-margin);z<=center[2]+margin;z++){
+          const distance=Math.hypot(...[x,y,z].map((v,i)=>Math.max(0,Math.abs(v-center[i])-.5)));
+          if(distance<=radius/cell&&occupied.has([x,y,z].join(',')))return true;
+        }
+    return false;
   }
   private instanceEnvironment() {
     const groups=new Map<string,THREE.Mesh[]>();

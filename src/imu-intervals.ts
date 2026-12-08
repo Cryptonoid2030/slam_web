@@ -1,7 +1,7 @@
 import type {SensorFrame} from './types';
 
 /** Checked transport boundary; integration is performed by compiled Modelica. */
-export function imuIntervals(frame:Pick<SensorFrame,'time'|'dt'|'imu'|'imuIntervals'>,maxDt=.2){
+export function imuIntervals(frame:Pick<SensorFrame,'time'|'dt'|'imu'|'imuIntervals'>,maxDt=.2):NonNullable<SensorFrame['imuIntervals']>{
   if(!Number.isFinite(frame.time)||!Number.isFinite(frame.dt)||frame.time<0||frame.dt<=0||frame.time-frame.dt < -1e-6
     ||!Number.isFinite(maxDt)||maxDt<=0)throw new Error('Invalid Modelica IMU frame clock');
   const intervals=frame.imuIntervals??[{time:frame.time,dt:frame.dt,imu:frame.imu}];
@@ -15,5 +15,5 @@ export function imuIntervals(frame:Pick<SensorFrame,'time'|'dt'|'imu'|'imuInterv
     previous=interval.time;
   }
   if(Math.abs(previous-frame.time)>1e-6)throw new Error('Modelica IMU batch does not end at camera time');
-  return intervals;
+  return intervals as NonNullable<SensorFrame['imuIntervals']>;
 }

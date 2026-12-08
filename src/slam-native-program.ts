@@ -7,6 +7,7 @@ import type {ModelParameter} from './model-parameters';
  * calls the entry, moves next state into previous state and reads outputs. */
 export interface SlamNativeSlot {offset:number;count:number;lane:'f64'|'i64'|'u8'}
 export interface SlamNativeLayout {
+  inputMode?:'rgbd-only';
   parameters?:ModelParameter[];
   model:string;pages:number;y_bytes:number;p_offset:number;scratch_offset:number;typed_offset:number;typed_bytes:number;
   y_count:number;p_count:number;

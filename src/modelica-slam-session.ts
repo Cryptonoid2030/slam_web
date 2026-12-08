@@ -1,3 +1,4 @@
+const nativeRejectionReasons:Record<number,string>={151:'invalid proposed rotation',152:'invalid proposed pose covariance',153:'invalid reference rotation',154:'invalid joint pose/reference covariance',155:'invalid reference receipt or state domain'};
 import {SlamNativeProgram,type SlamNativeFetch,type SlamNativeManifest} from './slam-native-program';
 import type {SlamInitialFrame,SlamIntervalFrame} from './modelica-slam-frame';
 import type {Estimate} from './types';
@@ -57,7 +58,10 @@ export class ModelicaSlamSession {
     progress('Initializing native SLAM on the first camera image');
     session.writeCamera(initialize,initial);
     session.writeImage(initialize,initial);
-    writeVector(initialize,'accel',initial.imu.accel);writeVector(initialize,'gyro',initial.imu.gyro);
+    if(this.step.layout.inputMode!=='rgbd-only'){
+      if(!initial.imu)throw new Error('Inertial initialization requires sensor measurements');
+      writeVector(initialize,'accel',initial.imu.accel);writeVector(initialize,'gyro',initial.imu.gyro);
+    }
     if(initialize.hasInput('h'))initialize.real('h')[0]=0;
     if(initialize.hasInput('intervalTime'))initialize.real('intervalTime')[0]=initial.frameTime;
     const started=performance.now();
@@ -89,13 +93,23 @@ export class ModelicaSlamSession {
     this.predicted.epoch=imageEpoch;this.predicted.intervals.push(structuredClone(interval));this.predicted.stepMs.push(elapsed);
   }
 
-  private writeInterval(interval:ImuInterval){
-    if(!(interval.dt>0&&interval.dt<=.2))throw new Error('Native SLAM accepts IMU intervals of at most 0.2 s');
+  private writeInterval(interval:ImuInterval|{time:number;dt:number},cameraOnly=false){
+    if(!(interval.dt>0&&interval.dt<=(cameraOnly?1:.2)))throw new Error('Native SLAM interval exceeds its mode limit');
     const end=this.clock+interval.dt;
-    if(Math.abs(end-interval.time)>1e-6)throw new Error(`IMU interval at ${interval.time} s does not continue the native SLAM clock at ${this.clock} s`);
-    writeVector(this.step,'accel',interval.imu.accel);writeVector(this.step,'gyro',interval.imu.gyro);
+    if(Math.abs(end-interval.time)>1e-6)throw new Error(`Acquisition interval at ${interval.time} s does not continue the native SLAM clock at ${this.clock} s`);
+    if(cameraOnly){
+      if(this.step.layout.inputMode!=='rgbd-only')
+        throw new Error('Camera-only input requires the native visual-only kernel.');
+      // The native visual program advances time and estimates pose from RGB-D.
+      // It never reads accelerometer, gyro, gravity or bias slots.
+    }else{
+      if(this.step.layout.inputMode==='rgbd-only')throw new Error('Visual-only kernel received an inertial interval');
+      if(!('imu' in interval))throw new Error('Inertial interval is missing its sensor sample');
+      writeVector(this.step,'accel',interval.imu.accel);
+      writeVector(this.step,'gyro',interval.imu.gyro);
+    }
     this.step.real('h')[0]=interval.dt;this.step.real('intervalTime')[0]=end;
-    if(this.step.hasInput('zeroVelocity'))this.step.real('zeroVelocity')[0]=interval.stationary?1:0;
+    if(this.step.hasInput('zeroVelocity'))this.step.real('zeroVelocity')[0]=!cameraOnly&&'stationary' in interval&&interval.stationary?1:0;
     return end;
   }
 
@@ -117,14 +131,16 @@ export class ModelicaSlamSession {
     this.writeImage(this.step,frame);
     const stepMs:number[]=predicted.stepMs.slice();let imageStatus:Record<string,number|boolean>|undefined,image:ImageObservation|undefined;
     if(!this.step.hasInput('imageRequested'))throw new Error('Native SLAM must expose the imageRequested acquisition gate');
-    for(const [index,interval] of frame.intervals.entries()){
+    const intervals=frame.cameraOnly?frame.cameraIntervals:frame.intervals;
+    if(!intervals?.length)throw new Error('Native frame requires elapsed camera time');
+    for(const [index,interval] of intervals.entries()){
       if(index<predicted.intervals.length)continue;
       // Feed the model's own continuous clock: previous end plus h, exactly.
-      const end=this.writeInterval(interval);
+      const end=this.writeInterval(interval,frame.cameraOnly);
       // This raster was captured at frameTime, after the final held IMU
       // interval. Earlier intervals predict only; they cannot consume a
       // camera measurement from their future.
-      const imageOn=index===frame.intervals.length-1;
+      const imageOn=index===intervals.length-1;
       if(imageOn&&Math.abs(end-frame.frameTime)>1e-6)throw new Error('Camera capture does not coincide with the final IMU interval');
       this.step.boolean('imageRequested')[0]=imageOn?1:0;
       const started=performance.now();
@@ -139,11 +155,19 @@ export class ModelicaSlamSession {
         }
       }
     }
+    if(frame.cameraOnly&&imageStatus?.accepted===false)
+      throw new Error(`Native RGB-D transaction rejected (publication ${imageStatus.publicationReason}, frame ${imageStatus.frameRejectionDiagnostic}); restart capture to restore a consistent clock.`);
     this.epoch=frame.imageEpoch;this.frames++;
     this.predicted={epoch:-1,intervals:[],stepMs:[]};
-    if(imageStatus?.observationAccepted===1)this.visualUpdates++;
+    if(imageStatus?.observationAccepted===1||frame.cameraOnly&&imageStatus?.captureAccepted===1&&(image?.matchCount??0)>=3)this.visualUpdates++;
     const status={...this.step.derived(),...imageStatus};
-    return {estimate:this.estimateFrom(this.step,stepMs,status,image),stepMs,status};
+    const estimate=this.estimateFrom(this.step,stepMs,status,image);
+    if(frame.cameraOnly&&estimate.diagnostics){
+      estimate.diagnostics.inputMode='camera-only';
+      delete estimate.diagnostics.accelBiasNorm;
+      delete estimate.diagnostics.gyroBiasNorm;
+    }
+    return {estimate,stepMs,status};
   }
 
   private writeCamera(program:SlamNativeProgram,frame:CameraInputs){
@@ -196,7 +220,8 @@ export class ModelicaSlamSession {
     if(typeof candidateCount==='number'&&Number.isSafeInteger(candidateCount)&&candidateCount>=0)
       diagnostics.loopCandidates=candidateCount;
     if(matchCount!==undefined)diagnostics.matchCount=matchCount;
-    const accepted=derived.observationAccepted===true||derived.observationAccepted===1;
+    const accepted=derived.observationAccepted===true||derived.observationAccepted===1
+      ||program.layout.inputMode==='rgbd-only'&&(derived.captureAccepted===true||derived.captureAccepted===1)&&(matchCount??0)>=3;
     const {points,confidence:mapConfidence}=this.mapPoints(program);
     const confidence=matchCount!==undefined&&features.length?Math.min(1,matchCount/features.length):mapConfidence;
     diagnostics.mapPoints=points.length;
@@ -211,7 +236,8 @@ export class ModelicaSlamSession {
     if(ready)diagnostics.loopVocabularyReady=Number(ready[0]);
     const covariance=program.stateRun('estimator.localization.estimator.covariance')?.view;
     const block=(start:number)=>Array.from({length:9},(_,index)=>Number(covariance![(start+Math.floor(index/3))*15+start+index%3]));
-    for(const [name,state] of [['accelBiasNorm','accelBias'],['gyroBiasNorm','gyroBias']] as const){
+    if(program.layout.inputMode==='rgbd-only')diagnostics.inputMode='camera-only';
+    else for(const [name,state] of [['accelBiasNorm','accelBias'],['gyroBiasNorm','gyroBias']] as const){
       const norm=vectorNorm(program.stateRun(`estimator.localization.estimator.${state}`)?.view);
       if(norm!==undefined)diagnostics[name]=norm;
     }
@@ -236,7 +262,10 @@ export class ModelicaSlamSession {
     return {x,y,z,quaternion:quaternion?Array.from(quaternion):quaternionFromRotation(rotation as Float64Array),
       confidence,points,features,diagnostics,poseGraph,uncertainty,loopClosure,
       tracking:{matches:current.map((value,index)=>({current:value,previous:previous[index]})),accepted,
-        reason:accepted?'visual observation accepted':derived.captureAccepted===1?'visual reference captured':`visual observation refused; publication reason ${diagnostics.publicationReason??'n/a'}`}};
+        reason:accepted?'visual observation accepted':derived.captureAccepted===1?'visual reference captured':program.layout.inputMode==='rgbd-only'
+          ?derived.publicationReason===7?`RGB-D frame rejected: ${nativeRejectionReasons[Number(derived.frameRejectionDiagnostic)]??'native state validity check (code '+derived.frameRejectionDiagnostic+')'}; pose held; matching will retry next frame`
+          :`RGB-D tracking unavailable: ${(matchCount??0)<3?'too few matching patches':'geometric verification refused'}; position held`
+          :`visual observation refused; publication reason ${diagnostics.publicationReason??'n/a'}`}};
   }
   private poseGraph(program:SlamNativeProgram,diagnostics:Record<string,number|boolean>={}):NonNullable<Estimate['poseGraph']> {
     const run=(name:string)=>program.stateRun(name)?.view;

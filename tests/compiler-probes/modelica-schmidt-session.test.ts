@@ -53,7 +53,7 @@ it('consumes measured intervals only and applies observation/capture once at fin
   const before=new Uint8Array(program.memory.buffer,artifact.abi.p_offset,artifact.abi.p_count*8).slice();original(time);
   expect(new Uint8Array(program.memory.buffer,artifact.abi.p_offset,artifact.abi.p_count*8)).toEqual(before);
  });
- const f=frame(2,2/90);f.dt=2/90;f.imuIntervals=[{time:1/90,dt:1/90,imu:f.imu},{time:2/90,dt:1/90,imu:f.imu}];
+ const f=frame(2,2/90);f.dt=2/90;f.imuIntervals=[{time:1/90,dt:1/90,imu:f.imu!},{time:2/90,dt:1/90,imu:f.imu!}];
  const result=session.advance(f);expect(result.steps).toBe(2);expect(calls).toEqual([{h:1/90,measurement:0,capture:0},{h:1/90,measurement:1,capture:1}]);
  expect(result.referenceEpoch).toEqual([0]);expect(result.flags.captureAccepted).toBe(1);
  const before=session.snapshot();expect(()=>session.advance({...frame(3,3/90),dt:.03})).toThrow();expect(session.snapshot()).toEqual(before);
@@ -63,7 +63,7 @@ it('rolls back full memory and retained state on a later injected execution fail
  const session=await ModelicaSchmidtSession.create(artifact,source,initial(2)),p=internals(session),before=session.snapshot();
  const bytes=new Uint8Array(p.memory.buffer).slice(),evaluate=p.evaluate.bind(p);let count=0;
  const spy=vi.spyOn(p,'evaluate').mockImplementation(time=>{if(++count===2)throw new Error('injected transport/execution failure');evaluate(time);});
- const f=frame(2,2/90);f.dt=2/90;f.imuIntervals=[{time:1/90,dt:1/90,imu:f.imu},{time:2/90,dt:1/90,imu:f.imu}];
+ const f=frame(2,2/90);f.dt=2/90;f.imuIntervals=[{time:1/90,dt:1/90,imu:f.imu!},{time:2/90,dt:1/90,imu:f.imu!}];
  expect(()=>session.advance(f)).toThrow('injected');expect(session.snapshot()).toEqual(before);expect(new Uint8Array(p.memory.buffer)).toEqual(bytes);spy.mockRestore();session.restore(JSON.parse(JSON.stringify(before)));
  compare(session.advance(frame(2,1/90)),2);
  const invalid=initial(2),badCovariance=Array.from(invalid.covariance);badCovariance[0]=-1;invalid.covariance=badCovariance;
@@ -81,7 +81,7 @@ it('restores a saved state after a later-interval failure following an already c
  const session=await ModelicaSchmidtSession.create(artifact,source,initial(2));compare(session.advance(frame(2,1/90)),2);
  const before=JSON.parse(JSON.stringify(session.snapshot())),p=internals(session),bytes=new Uint8Array(p.memory.buffer).slice(),evaluate=p.evaluate.bind(p);let calls=0;
  const spy=vi.spyOn(p,'evaluate').mockImplementation(time=>{if(++calls===2)throw new Error('later interval');evaluate(time);});
- const f=frame(3,3/90);f.dt=2/90;f.imuIntervals=[{time:2/90,dt:1/90,imu:f.imu},{time:3/90,dt:1/90,imu:f.imu}];
+ const f=frame(3,3/90);f.dt=2/90;f.imuIntervals=[{time:2/90,dt:1/90,imu:f.imu!},{time:3/90,dt:1/90,imu:f.imu!}];
  expect(()=>session.advance(f)).toThrow('later interval');expect(session.snapshot()).toEqual(before);expect(new Uint8Array(p.memory.buffer)).toEqual(bytes);
  spy.mockRestore();session.restore(before);compare(session.advance(frame(3,2/90)),3);
 });

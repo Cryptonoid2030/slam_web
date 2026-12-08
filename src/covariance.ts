@@ -30,5 +30,6 @@ const reading=(value:number|string|undefined,digits:number,unit:string)=>typeof 
 export function uncertaintySummary(estimate:Pick<Estimate,'uncertainty'|'diagnostics'>) {
   const p=estimate.uncertainty?.positionCovariance;
   const positionStd=p?.length===9?Math.sqrt(Math.max(0,p[0]+p[4]+p[8])):undefined;
+  if(estimate.diagnostics?.inputMode==='camera-only')return `Position σ trace norm ${reading(positionStd,3,'m')} · RGB-D only`;
   return `Position σ trace norm ${reading(positionStd,3,'m')} · accelerometer bias ${reading(estimate.diagnostics?.accelBiasNorm,4,'m/s²')} · gyro bias ${reading(estimate.diagnostics?.gyroBiasNorm,5,'rad/s')}`;
 }

@@ -8,6 +8,7 @@ import type { Pose, SensorFrame } from './types';
 // Canonical Synapse fixed structs, not table-wrapped FlatBuffers. This is the
 // same wire layout used by firmware and Electrode Web's topic catalog.
 export function encodeImu(frame: SensorFrame) {
+  if(!frame.imu)throw Error('Cannot encode absent IMU measurements');
   const b = new Builder(64), a=frame.imu.accel, g=frame.imu.gyro;
   InertialSampleData.createInertialSampleData(b, BigInt(Math.round(frame.time*1e9)), a[0],a[1],a[2],g[0],g[1],g[2],25,3,TimeStatus.LocalFreerun,0);
   return b.dataBuffer().bytes().slice(b.dataBuffer().capacity()-b.offset());

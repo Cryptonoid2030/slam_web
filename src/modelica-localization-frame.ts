@@ -9,7 +9,7 @@ function vector(value:unknown,size:number,name:string):number[]{
   if(!Array.isArray(value)||value.length!==size)throw new Error(`Invalid localization ${name}`);
   const result=value.slice();for(const cell of result)finite(cell,name);return result;
 }
-function measurement(value:SensorFrame['imu']):SensorFrame['imu'] {
+function measurement(value:SensorFrame['imu']):NonNullable<SensorFrame['imu']> {
   return {accel:vector(value?.accel,3,'acceleration'),gyro:vector(value?.gyro,3,'gyro')};
 }
 

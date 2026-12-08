@@ -74,7 +74,7 @@ describe('ImuBuffer intervals',()=>{
     buffer.push(phoneImuToFlu([.01,0,0,-1,0,0,0]));buffer.push(phoneImuToFlu([.02,0,0,-3,0,0,0]));
     const [first,second]=buffer.intervals(0,.4,0,.2);
     expect(first.imu.accel[0]).toBeCloseTo(-2*STANDARD_GRAVITY);       // mean of -1 g and -3 g on device z
-    expect(second.imu.accel[0]).toBeCloseTo(-3*STANDARD_GRAVITY);      // no samples: hold the latest
+    expect(second.imu!.accel[0]).toBeCloseTo(-3*STANDARD_GRAVITY);      // no samples: hold the latest
   });
   it('drops duplicate and reordered samples and prunes old history',()=>{
     const buffer=new ImuBuffer();
@@ -130,7 +130,7 @@ describe('LiveFrameBuilder',()=>{
     const imu=steadyImu(0,3),builder=new LiveFrameBuilder(imu);
     const initial=builder.build(camera(1.0),rgb());
     expect(initial.time).toBe(0);expect(initial.dt).toBe(0);expect(initial.sequence).toBe(0);expect((initial as any).imuIntervals).toEqual([]);
-    expect(initial.imu.accel[2]).toBeCloseTo(STANDARD_GRAVITY);
+    expect(initial.imu!.accel[2]).toBeCloseTo(STANDARD_GRAVITY);
     const second=builder.build(camera(1.7),rgb()) as any,third=builder.build(camera(2.6),rgb()) as any;
     expect(second.sequence).toBe(1);expect(second.time).toBeCloseTo(.7);expect(second.dt).toBeCloseTo(.7);expect(second.imuIntervals).toHaveLength(4);
     expect(third.time).toBeCloseTo(1.6);expect(third.dt).toBeCloseTo(.9);expect(third.imuIntervals.at(-1).time).toBeCloseTo(1.6);expect(third.imuIntervals).toHaveLength(5);
