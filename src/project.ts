@@ -20,6 +20,7 @@ import {D435_PAIRED_RESOLUTIONS,type CameraResolution} from './camera-profile';
 import {checkedRGBDSlamWorkspace,type RGBDSlamWorkspace} from './modelica-slam-workspace';
 import {checkedLoopClosureSettings,type LoopClosureSettings} from './loop-closure-settings';
 import {checkedModelParameters,type ModelParameters} from './model-parameters';
+import {LANDMARK_SLAM_SOURCES} from './landmark-slam';
 const modelicaHarris=`${imageProfile}\n${harrisNative}\n${harrisProfile}`;
 export const detectors: Record<string,string> = { 'Modelica Harris · integration pending':modelicaHarris, 'Modelica FAST · integration pending':`${imageProfile}\n${fastNative}\n${fastProfile}` };
 export function visibleDetectorPresets(_project:Pick<Project,'detectorPreset'|'detectorLanguage'>):Record<string,string> {
@@ -35,7 +36,7 @@ const defaultModelicaSources=Object.fromEntries(Object.entries(modelicaModelsSou
 export const offsetQuadrotorPath='models/Vehicles/OffsetQuadrotor.mo';
 export const offsetQuadrotorSource=offsetQuadrotor;
 defaultModelicaSources[offsetQuadrotorPath]=offsetQuadrotor;
-Object.assign(defaultModelicaSources,mapFlightTourSources);
+Object.assign(defaultModelicaSources,mapFlightTourSources,LANDMARK_SLAM_SOURCES);
 /** Add the new editable component without replacing a saved sensor model. */
 export function withActorMotion(source:string):string {
   return /\bmodel\s+ActorMotion\b/.test(source)?source:`${source}\n${actorMotion}`;
@@ -110,7 +111,8 @@ export function estimatorModelicaSources(project:Project):Record<string,string> 
 }
 /** The vehicle, sensor and library components are dependencies, not estimator examples. */
 export function estimatorExampleSources(project:Project):Record<string,string>{
-  const examples=['InertialOnly','SmoothedInertial','ResponsiveInertial'].map(name=>`models/Libraries/CogniPilot/SLAM/Examples/${name}.mo`);
+  const examples=[...['InertialOnly','SmoothedInertial','ResponsiveInertial'].map(name=>`models/Libraries/CogniPilot/SLAM/Examples/${name}.mo`),
+    ...Object.keys(LANDMARK_SLAM_SOURCES)];
   return Object.fromEntries(Object.entries(project.modelicaSources??{}).filter(([path])=>path!==project.mainSourcePath&&examples.includes(path)));
 }
 /** Replace executable source with this release's defaults, retaining only valid settings. */

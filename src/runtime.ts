@@ -21,6 +21,7 @@ import {runtimeProjectKey} from './runtime-project-key';
 import {selectedFlightTour,type FlightTour} from './flight-tour';
 import type {LiveFeed} from './live-source';
 import type {NativeVariant} from './native-assets';
+import {LandmarkFrontend,isLandmarkSlamModel,landmarkModelSource,landmarkSettings} from './landmark-slam';
 export interface Metrics { time:number; ate:number|null; currentError:number|null; orientationError:number|null; confidence:number; points:number; features:number; rtf:number; frames:number; loops:number; dropped:number }
 export interface FlowTiming {totalMs:number;bufferBytes:number|null}
 export interface VehicleFrame {frame:SensorFrame;estimate:Estimate;truth:Truth|undefined;metrics:Metrics}
@@ -46,6 +47,8 @@ export class Runtime {
   private playbackEpoch=0;
   private reference?:{truth:Truth;pose:Pose};
   private origin:Pose={x:0,y:0,z:1.5,quaternion:[1,0,0,0]};
+  /** Simulated range-bearing front-end for the planar landmark SLAM models. */
+  private landmarkFrontend:LandmarkFrontend|undefined;
   private startWall=0;
   private startTime=0;
   private sensorClock=new SensorClock(sensorRates({}));
@@ -168,6 +171,9 @@ export class Runtime {
         this.modelicaState=new WorkerRpc(new Worker(new URL('./modelica-state.worker.ts',import.meta.url),{type:'module'}));
         const result=await this.modelicaState.call<{artifact:InertialSessionMetadata}>('init',{base,source:project.algorithm,workspaceSources:estimatorModelicaSources(project),modelName:project.entryPoint??'ModelicaInertial',parameters:project.modelParameters?.[project.entryPoint??'ModelicaInertial']},180_000);
         project.algorithmArtifact=result.artifact;
+        const model=project.entryPoint??'ModelicaInertial';
+        this.landmarkFrontend=isLandmarkSlamModel(model)?new LandmarkFrontend(landmarkSettings(
+          landmarkModelSource(project.algorithm,estimatorModelicaSources(project),model),project.modelParameters?.[model]),project.seed):undefined;
       }
     }
     this.world.build(project.environment,project.sceneDetail??'high');await this.world.ready;this.world.configureActors(project.carsEnabled??true,project.peopleEnabled??true);this.world.setDepthCloudEnabled(project.depthCloudEnabled??false);this.world.update(truth);this.world.setLighting(project.lightingMode??'day');this.world.setMap([]);
@@ -241,6 +247,7 @@ export class Runtime {
     const actorRoute=project.environment==='city'?{pedestrianRadius:7.1,carRadius:1.65,pedestrianCrossings:true,streetCars:true,carStreetHalfLength:33}:project.environment==='big-city'?{pedestrianRadius:5.8,carRadius:1.65}:undefined;
     await this.modelicaMath!.call('reset',{origin:this.origin,actorRoute});
     if(this.modelicaState)await this.modelicaState.call('reset');
+    this.landmarkFrontend?.reset();
     this.world.build(project.environment,project.sceneDetail??'high');await this.world.ready;
     this.world.configureActors(project.carsEnabled??true,project.peopleEnabled??true);
     this.world.setDepthCloudEnabled(project.depthCloudEnabled??false);this.world.setLighting(project.lightingMode??'day');
@@ -451,7 +458,8 @@ export class Runtime {
             // The admitted state backend is nominal INS. Its issued interface
             // consumes IMU/time only; avoid cloning RGB/depth into that worker.
             // A future visual estimator must declare its own image inputs.
-            const frame={time:sample.time,dt:sample.dt,imu:sample.imu,imuIntervals:sample.imuIntervals};
+            const frame={time:sample.time,dt:sample.dt,imu:sample.imu,imuIntervals:sample.imuIntervals,
+              ...(this.landmarkFrontend&&truth?{landmarkObservations:this.landmarkFrontend.observe(truth,this.origin,sample,sample.calibration)}:{})};
             if(this.slam){
               // The native programs consume the full RGB8/Z16 frame with its IMU intervals.
               const result=await this.slam.step(sample);

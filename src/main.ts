@@ -37,6 +37,7 @@ import {createModelicaDocs} from './modelica-docs';
 import {createAssistantPanel} from './assistant-panel';
 import {runAssistantSimulation} from './assistant-simulation';
 import {sceneLandmarks} from './scene-landmarks';
+import {LANDMARK_SLAM_LABELS} from './landmark-slam';
 import {mountTelemetryPlot} from './telemetry-plot';
 import {LoopClosureHistory} from './loop-closure-history';
 import {mountLoopClosurePanel} from './loop-closure-panel';
@@ -184,7 +185,7 @@ const parameterPanel=mountModelParameters({
 });
 const parameterView=configuration.addPanel('parameters','Model parameters',parameterPanel.element);
 parameterPanel.element.addEventListener('workspace:show',()=>{void parameterPanel.show();});
-const runModelLabel=document.createElement('label');runModelLabel.className='run-model';runModelLabel.textContent='Inertial baseline model';
+const runModelLabel=document.createElement('label');runModelLabel.className='run-model';runModelLabel.textContent='Estimator model';
 const runModel=document.createElement('select');runModel.id='run-model';runModel.setAttribute('aria-label','Run model');
 runModelLabel.append(runModel);document.querySelector('.configuration-flight')!.append(runModelLabel);
 let modelDiscovery=0,modelDiscoveryTimer:ReturnType<typeof setTimeout>|undefined;
@@ -196,12 +197,12 @@ async function refreshRunModels(){
   try{
     const models=await sourceEditor.simulationModels(source,entryPoint,estimatorExampleSources(project));
     if(token!==modelDiscovery||owner!==project||source!==project.algorithm||companions!==project.modelicaSources)return;
-    const labels:Record<string,string>={'SLAM.Examples.InertialOnly':'Inertial navigation','SLAM.Examples.SmoothedInertial':'Inertial navigation · smoothed IMU','SLAM.Examples.ResponsiveInertial':'Inertial navigation · responsive IMU'};
+    const labels:Record<string,string>={'SLAM.Examples.InertialOnly':'Inertial navigation','SLAM.Examples.SmoothedInertial':'Inertial navigation · smoothed IMU','SLAM.Examples.ResponsiveInertial':'Inertial navigation · responsive IMU',...LANDMARK_SLAM_LABELS};
     runModel.replaceChildren(...models.map(name=>new Option(labels[name]??name,name)));
     if(!models.includes(entryPoint)){
       const missing=new Option(entryPoint+' · missing from source',entryPoint);missing.disabled=true;runModel.add(missing);
     }
-    runModel.value=entryPoint;runModel.title='Inertial estimator examples and models defined in your main source. RGB-D SLAM uses its own native model.';
+    runModel.value=entryPoint;runModel.title='Inertial and landmark SLAM (EKF, FastSLAM) examples, and models defined in your main source. RGB-D SLAM uses its own native model.';
   }catch(error){if(token===modelDiscovery)runModel.title=String(error);}
 }
 runModel.onchange=()=>{
