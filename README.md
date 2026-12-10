@@ -53,6 +53,11 @@ Open **Editor** to inspect or edit Modelica source.
 
 Choose a model from **Run model**. The default is `SLAM.Examples.InertialOnly`;
 the responsive and smoothed variants demonstrate the IMU filter tradeoff.
+**Landmark SLAM · EKF** (`EKF_SLAM`) and **Landmark SLAM · FastSLAM 1.0**
+(`FastSLAM`) run planar known-ID landmark SLAM from `models/LandmarkSLAM`. A
+simulated D435 front-end feeds them forward-speed odometry, the measured yaw
+rate and range/bearing to grid landmarks in the camera's view; estimated
+landmarks appear as map points. Their altitude is taken from the simulation.
 Use **Files** to browse and edit the Modelica library. The viewer and editor
 can each collapse or fill the screen without losing your work.
 **Docs** shows Modelica package help and components. **Assistant** can find and
